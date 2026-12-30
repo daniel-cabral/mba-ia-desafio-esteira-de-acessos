@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from esteira.directory import find_employee, find_team, list_jobs
+from esteira.directory import find_employee, find_team, list_jobs, list_teams
 from esteira.models import ExtractedRequest, StructuredRequest
 
 _EMAIL_DOMAIN = "nimbus.dev"
@@ -23,6 +23,7 @@ _OFFBOARDING_TERMS = (
 _TEAM_PREFIXES = {"time", "equipe", "squad", "area"}
 _TEAM_MARKERS = _TEAM_PREFIXES | {"em", "no", "na", "para", "pro", "pra"}
 _TEAM_FILLERS = {"o", "a", "de", "do", "da"}
+_TITLES = {"sr", "sra", "dr", "dra"}
 _PUNCTUATION = re.compile("[,.;:!?()\\[\\]\"|/\n\u2013\u2014]| - ")
 _NAME_GAP = re.compile(r"[ \t]+|[-']")
 
@@ -127,38 +128,71 @@ def _cited_job(value: str, jobs: list[dict], levels: list[str]) -> dict | None:
     return None
 
 
-def _is_truncated(segment: _Segment, after: int, job_words: set[int], levels: list[str]) -> bool:
-    """Whether the name goes on beyond the cited part."""
-    if after >= len(segment.words):
+def _is_known(word: _Word, known: set[str], levels: list[str]) -> bool:
+    """A job or team word, a team marker or a level: never part of a name."""
+    return _fold(word.norm) in known or _level_of(word.norm, levels) is not None
+
+
+def _continues_after(
+    segment: _Segment, name: range, job_words: set[int], known: set[str], levels: list[str]
+) -> bool:
+    words, after = segment.words, name.stop
+    if after >= len(words) or not _NAME_GAP.fullmatch(words[after].gap):
         return False
-    word = segment.words[after]
-    if not _NAME_GAP.fullmatch(word.gap):
-        return False
-    if word.norm == "junior":
+    word = words[after]
+    if word.norm in ("junior", "jr"):
         return True
+    if word.norm not in _CONNECTORS:
+        return (
+            segment.text[word.start].isupper()
+            and after not in job_words
+            and not _level_of(word.norm, levels)
+        )
+    last = after
+    while last < len(words) and words[last].norm in _CONNECTORS:
+        last += 1
+    if last >= len(words) or not all(_NAME_GAP.fullmatch(w.gap) for w in words[after : last + 1]):
+        return False
+    if last in job_words or _is_known(words[last], known, levels):
+        return False
+    lowercase_name = segment.text[words[name.start].start : words[name.stop - 1].end].islower()
+    return segment.text[words[last].start].isupper() or (
+        lowercase_name and words[last - 1].norm in ("da", "do", "dos", "das")
+    )
+
+
+def _starts_before(segment: _Segment, name: range, known: set[str], levels: list[str]) -> bool:
+    words, before = segment.words, name.start - 1
+    # The first word of a sentence or segment is capitalized whatever it is.
+    if before <= 0 or not _NAME_GAP.fullmatch(words[name.start].gap):
+        return False
+    word = words[before]
     return (
-        segment.text[word.start].isupper()
-        and word.norm not in _CONNECTORS
-        and after not in job_words
-        and not _level_of(word.norm, levels)
+        not _PUNCTUATION.search(word.gap)
+        and segment.text[word.start].isupper()
+        and word.norm not in _TITLES
+        and not _is_known(word, known, levels)
     )
 
 
 def _take_person(
-    segments: list[_Segment], name: str | None, jobs: list[dict], levels: list[str]
+    segments: list[_Segment], name: str | None, jobs: list[dict], teams: list[dict], levels: list[str]
 ) -> str | None:
     """Removes the name and every job title from the texts.
 
     Returns the name as HR wrote it, or None when no occurrence holds it whole.
     """
     norms = _norms(name or "")
+    catalog_words = (n for entry in (*jobs, *teams) for n in _norms(entry["nome"]))
+    known = {_fold(n) for n in (*catalog_words, *_TEAM_PREFIXES) if n not in _CONNECTORS}
     written = None
     for segment in segments:
         words = segment.words
         spans = [span for job in jobs for span in _job_spans(words, job, levels)]
         job_words = {i for span in spans for i in span}
         for found in _occurrences(words, norms):
-            if not _is_truncated(segment, found.stop, job_words, levels):
+            truncated = _continues_after(segment, found, job_words, known, levels)
+            if not truncated and not _starts_before(segment, found, known, levels):
                 raw = segment.text[words[found.start].start : words[found.stop - 1].end]
                 written = " ".join(raw.split())
             # "Sr. Fulano" is a title, not a level.
@@ -220,7 +254,7 @@ async def validate_request(
     tipo = _strip_accents((extracted.tipo or "").strip())
     catalog = await list_jobs()
     jobs, levels = catalog["cargos"], catalog["niveis"]
-    pessoa = _take_person(segments, extracted.pessoa, jobs, levels)
+    pessoa = _take_person(segments, extracted.pessoa, jobs, await list_teams(), levels)
 
     offboarding = tipo == "desligamento" and any(
         w.norm.startswith(_OFFBOARDING_TERMS) for s in segments for w in s.words
