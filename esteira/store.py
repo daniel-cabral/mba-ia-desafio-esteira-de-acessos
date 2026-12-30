@@ -98,6 +98,15 @@ def has_failure(pedido_id: str) -> bool:
     return row is not None
 
 
+def get_failures(pedido_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT sistema, recurso, erro FROM falhas WHERE pedido_id = ? ORDER BY rowid",
+            (pedido_id,),
+        ).fetchall()
+    return [{"sistema": s, "recurso": r, "erro": e} for s, r, e in rows]
+
+
 def set_status(pedido_id: str, situacao: str, pendencia: dict | None) -> None:
     with _connect() as conn:
         conn.execute(
