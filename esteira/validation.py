@@ -21,6 +21,7 @@ _DISMISSAL_TERMS = ("deslig", "demiss", "demit", "rescis", "dispens")
 _OFFBOARDING_TERMS = (*_DISMISSAL_TERMS, "said", "sair", "sai", "encerr", "revog")
 _HIRING_TERMS = ("admiss", "admit", "contrat")
 _ADMISSION_TERMS = (*_HIRING_TERMS, "entra", "comec", "inici")
+_CONTRACT_NOUNS = {"contrato", "contratos"}  # a document, not a hiring
 _TEAM_PREFIXES = {"time", "equipe", "squad", "area", "setor", "departamento"}
 _TEAM_MARKERS = _TEAM_PREFIXES | {"em", "no", "na", "para", "pro", "pra"}
 _TEAM_FILLERS = {"o", "a", "de", "do", "da"}
@@ -242,7 +243,8 @@ def _take_person(
         ):
             written, cut = None, True
         elif occurrences:
-            only_name = all(i in name_words or w.norm in _NOT_NAME for i, w in enumerate(words))
+            allowed = _NOT_NAME | {"completo", "completa"}
+            only_name = all(i in name_words or w.norm in allowed for i, w in enumerate(words))
             if not cut or only_name:
                 written, cut = " ".join(_written(segment, occurrences[-1]).split()), False
         for found in occurrences:
@@ -306,7 +308,20 @@ def _strip_team_prefix(value: str) -> str:
 
 
 def _mentions(segments: list[_Segment], terms: tuple[str, ...]) -> bool:
-    return any(w.norm.startswith(terms) for s in segments for w in s.words)
+    return any(
+        w.norm.startswith(terms) and w.norm not in _CONTRACT_NOUNS
+        for s in segments
+        for w in s.words
+    )
+
+
+def _settled_type(answers: list[_Segment]) -> str | None:
+    """The type named by the most recent answer that names only one of the two."""
+    for segment in reversed(answers):
+        dismissal = _mentions([segment], _DISMISSAL_TERMS)
+        if dismissal != _mentions([segment], _HIRING_TERMS):
+            return "desligamento" if dismissal else "admissao"
+    return None
 
 
 async def _named_by_address(answers: list[_Segment], norms: list[str]) -> str | None:
@@ -344,14 +359,19 @@ async def validate_request(
     norms = [] if "@" in cited_person else _cited_name(cited_person, jobs)
     pessoa = _take_person(segments, norms, jobs, await list_teams(), levels)
 
-    offboarding = (
-        tipo == "desligamento"
-        and _mentions(segments, _OFFBOARDING_TERMS)
-        and not _mentions(segments[:1], _HIRING_TERMS)
-    )
-    admission = tipo == "admissao" and (
-        not _mentions(segments, _DISMISSAL_TERMS) or _mentions(segments, _ADMISSION_TERMS)
-    )
+    settled = _settled_type(segments[1:])
+    if settled:
+        offboarding = tipo == settled == "desligamento"
+        admission = tipo == settled == "admissao"
+    else:
+        offboarding = (
+            tipo == "desligamento"
+            and _mentions(segments, _OFFBOARDING_TERMS)
+            and not _mentions(segments[:1], _HIRING_TERMS)
+        )
+        admission = tipo == "admissao" and (
+            not _mentions(segments, _DISMISSAL_TERMS) or _mentions(segments, _ADMISSION_TERMS)
+        )
     if not (admission or offboarding):
         unknown = tipo not in ("", "admissao", "desligamento")
         problems = [
