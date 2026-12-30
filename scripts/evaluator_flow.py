@@ -25,6 +25,7 @@ import httpx
 ROOT = Path(__file__).resolve().parent.parent
 VAR = ROOT / "var"
 DIRECTORY_LOG = VAR / "diretorio-consultas.log"
+CONTRACT_FIELDS = {"pedido_id", "situacao", "pendencia", "pedido", "acessos"}
 SERVICES = {"nimbus-sistemas": 8100, "nimbus-diretorio": 8765, "esteira-api": 8000}
 ENV = os.environ | {"PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
 
@@ -105,12 +106,19 @@ def stop(name: str) -> None:
 # Calls
 
 
+def request_object(response: httpx.Response) -> dict:
+    """The body of a successful answer of the three request routes."""
+    body = response.json()
+    check("a resposta tem exatamente os cinco campos do contrato", set(body) == CONTRACT_FIELDS, body)
+    return body
+
+
 def open_request(texto: str) -> dict:
     global last_request
     print(f"  pedido: {texto}", flush=True)
     response = api.post("/pedidos", json={"texto": texto})
     check("POST /pedidos responde 201", response.status_code == 201, response.text)
-    body = response.json()
+    body = request_object(response)
     last_request = body["pedido_id"]
     print(f"  pedido_id: {last_request}", flush=True)
     return body
@@ -128,11 +136,11 @@ def answer(request: dict, resposta: dict) -> dict:
         response.status_code == 200,
         response.text,
     )
-    return response.json()
+    return request_object(response)
 
 
 def get_request(pedido_id: str) -> dict:
-    return api.get(f"/pedidos/{pedido_id}").raise_for_status().json()
+    return request_object(api.get(f"/pedidos/{pedido_id}").raise_for_status())
 
 
 def check_concluded(request: dict) -> None:
@@ -193,11 +201,31 @@ def profile(time_id: str, cargo: str, nivel: str) -> list[str]:
 
 
 def overlapping(calls: list[dict]) -> bool:
+    """Whether accesses were created in two different systems at the same time."""
+    calls = [c for c in calls if c["efeito"] == "criado"]
     return any(
         a["sistema"] != b["sistema"] and a["inicio"] < b["fim"] and b["inicio"] < a["fim"]
         for i, a in enumerate(calls)
         for b in calls[i + 1 :]
     )
+
+
+def resource_of(call: dict) -> str:
+    """The resource of a registry entry that created an access."""
+    if call["sistema"] == "email":
+        return "conta"
+    first, _, second = call["alvo"].partition(":")
+    return second if call["sistema"] == "nuvem" else first
+
+
+def missing_from_trail(created: list[dict], trail_calls: list[dict]) -> list[dict]:
+    """Registry entries that created an access and have no matching creation in the trail."""
+    recorded = {
+        (c["sistema"], c["recurso"])
+        for c in trail_calls
+        if c["operacao"] == "criar" and c["resultado"] == "criado"
+    }
+    return [c for c in created if (c["sistema"], resource_of(c)) not in recorded]
 
 
 # The evaluator flow
@@ -215,9 +243,18 @@ def evaluator_flow() -> None:
             "Admissão da Carla Mendes, engenheira de software plena no time de Risco, início em 10/03."
         )
         check_concluded(request)
+        expected = {
+            "tipo": "admissao",
+            "pessoa": "Carla Mendes",
+            "time": "risco",
+            "cargo": "engenheiro-de-software",
+            "nivel": "pleno",
+        }
+        check("o pedido estruturado é o do exemplo do enunciado", request["pedido"] == expected, request["pedido"])
+        check("acessos.criados não está vazio", bool(request["acessos"]["criados"]), request["acessos"])
         verify("carla.mendes@nimbus.dev", *profile("risco", "engenheiro-de-software", "pleno"))
         calls = [c for c in registry() if "carla.mendes@nimbus.dev" in c["alvo"]]
-        check("chamadas a sistemas diferentes com intervalos sobrepostos", overlapping(calls), calls)
+        check("criações em sistemas diferentes com intervalos sobrepostos", overlapping(calls), calls)
 
     with step("Passo 3: pedido sem time (Rodrigo)"):
         request = open_request("Admissão do Rodrigo Salles como analista de produto pleno, começa semana que vem.")
@@ -266,14 +303,20 @@ def evaluator_flow() -> None:
         start("esteira-api")
         after = get_request(tiago_id)
         check("a mesma pendência continua depois do reinício", after["pendencia"] == request["pendencia"], after)
+        verify("tiago.prado@nimbus.dev", *profile("plataforma", "engenheiro-de-software", "senior"), "--sem-sensiveis")
         approved = answer(after, {"aprovado": True})
         check_concluded(approved)
         verify("tiago.prado@nimbus.dev", *profile("plataforma", "engenheiro-de-software", "senior"))
-        snapshot = lambda: (get_request(tiago_id), state("tiago.prado@nimbus.dev"), registry())
+        snapshot = lambda: (
+            get_request(tiago_id),
+            api.get(f"/pedidos/{tiago_id}/trilha").raise_for_status().json(),
+            state("tiago.prado@nimbus.dev"),
+            registry(),
+        )
         before = snapshot()
         repeated = post_answer(after, {"aprovado": True})
         check("a mesma resposta de novo recebe 409", repeated.status_code == 409, repeated.text)
-        check("nada mudou (pedido, estado e registro)", snapshot() == before)
+        check("nada mudou (pedido, trilha, estado e registro)", snapshot() == before)
 
     with step("Passo 8: falhas no chat e na nuvem (Renata)"):
         renata = "renata.duarte@nimbus.dev"
@@ -321,9 +364,16 @@ def evaluator_flow() -> None:
         stages = {}
         for item in trail:
             stages.setdefault(item["etapa"], []).append(item["detalhe"])
+        expected = {
+            "tipo": "admissao",
+            "pessoa": "Tiago Prado",
+            "time": "plataforma",
+            "cargo": "engenheiro-de-software",
+            "nivel": "senior",
+        }
         check(
-            "a trilha traz o pedido estruturado",
-            any(d["pessoa"] == "Tiago Prado" and d["time"] == "plataforma" for d in stages.get("pedido_estruturado", [])),
+            "a trilha traz o pedido estruturado com os cinco campos",
+            any(expected.items() <= d.items() for d in stages.get("pedido_estruturado", [])),
             trail,
         )
         check(
@@ -338,6 +388,13 @@ def evaluator_flow() -> None:
             trail,
         )
         check("toda chamada da trilha tem resultado", all(c.get("resultado") for c in calls), calls)
+        created = [c for c in registry() if c["efeito"] == "criado" and "tiago.prado@nimbus.dev" in c["alvo"]]
+        missing = missing_from_trail(created, calls)
+        check(
+            "cada criação do registro está na trilha com resultado criado",
+            bool(created) and not missing,
+            {"sem_entrada_na_trilha": missing, "trilha": calls},
+        )
         size = DIRECTORY_LOG.stat().st_size if DIRECTORY_LOG.exists() else 0
         check(f"var/diretorio-consultas.log cresceu ({log_size} -> {size} bytes)", size > log_size)
 
@@ -395,14 +452,14 @@ def variations() -> None:
             request = open_request(texto)
             pending = request["pendencia"] or {}
             print(f"  resultado: {request['situacao']} {pending.get('tipo', '')} {pending.get('mensagem', '')}", flush=True)
-            written = [c for c in registry() if c["efeito"] in ("criado", "duplicado")]
+            written = [c for c in registry() if c["efeito"] in ("criado", "duplicado", "removido")]
             if pending.get("tipo") == "dado_faltante":
                 check_pending(request, "dado_faltante")
-                check("pergunta ao RH sem nenhum acesso criado", not written, written)
+                check("pergunta ao RH sem nenhum acesso criado ou removido", not written, written)
                 continue
             check("o texto traz o nível, então pode seguir sem perguntar o dado", expected is not None, request)
             strangers = [c for c in written if email not in c["alvo"]]
-            check("nenhum acesso criado para outro e-mail", not strangers, strangers)
+            check("nenhuma escrita para outra pessoa", not strangers, strangers)
             if pending.get("tipo") == "aprovacao":
                 check_pending(request, "aprovacao")
                 verify(email, *profile(*expected), "--sem-sensiveis")
@@ -416,7 +473,7 @@ def dump_failure() -> None:
     try:
         data = {"registro": registry()}
         if last_request:
-            data["pedido"] = get_request(last_request)
+            data["pedido"] = api.get(f"/pedidos/{last_request}").json()
             data["trilha"] = api.get(f"/pedidos/{last_request}/trilha").json()
         path = VAR / "evaluator_flow-falha.json"
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
