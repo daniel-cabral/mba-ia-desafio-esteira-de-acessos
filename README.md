@@ -291,6 +291,8 @@ O script sobe e derruba sozinho os dois serviços e a API, então **pare os trê
 - O diretório é somente leitura: quem foi admitido pela esteira não entra nele, então um desligamento posterior dessa pessoa vira pergunta ao RH.
 - Com nomes iguais no diretório, vale o primeiro que ele devolver.
 - Algumas redações normais geram pergunta desnecessária, por exemplo "engenheira em software".
+- Se o modelo errar de quem é o pedido, outra pessoa citada no texto pode ser desligada: o código só confere que o nome está no texto e no diretório.
+- Duas admissões com o mesmo primeiro nome e último sobrenome geram o mesmo e-mail (regra do enunciado) e dividem uma conta: o código só barra a colisão com quem já está ativo no diretório.
 
 **Fora do escopo do desafio**
 

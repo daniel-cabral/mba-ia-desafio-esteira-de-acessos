@@ -120,11 +120,15 @@ def _job_spans(words: list[str], job: dict, levels: list[str]) -> list[range]:
     return [range(w[0], w[-1] + 1) for w in windows if _is_job([words[i] for i in w], job)]
 
 
-def _team_outside_jobs(text: _Text, team: str, jobs: list[dict], levels: list[str]) -> bool:
-    in_job = {i for job in jobs for span in _job_spans(text.words, job, levels) for i in span}
+def _team_outside_jobs(
+    text: _Text, team: str, name_spans: list[range], jobs: list[dict], levels: list[str]
+) -> bool:
+    """Whether the team occurs outside the person's name and every job title."""
+    job_spans = [span for job in jobs for span in _job_spans(text.words, job, levels)]
+    taken = {i for span in (*name_spans, *job_spans) for i in span}
     words = [_fold(word) for word in text.words]
     wanted = [_fold(word) for word in _words(team)]
-    return any(not in_job.intersection(span) for span in _occurrences(words, wanted))
+    return any(not taken.intersection(span) for span in _occurrences(words, wanted))
 
 
 def _refused(campo: str, value: str | None, texts: list[_Text]) -> Problem:
@@ -200,7 +204,10 @@ async def validate_request(
     team = await find_team(team_name) if team_name else None
     if not team:
         problems.append(_refused("time", team_name, texts))
-    elif not any(_team_outside_jobs(text, team["nome"], jobs, levels) for text in texts):
+    elif not any(
+        _team_outside_jobs(text, team["nome"], found, jobs, levels)
+        for text, found in zip(texts, spans)
+    ):
         problems.append(Problem(campo="time", motivo="ausente"))
 
     cited = _words(extracted.cargo or "")

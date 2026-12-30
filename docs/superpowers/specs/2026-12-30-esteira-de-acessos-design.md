@@ -160,3 +160,12 @@ Replaces the statement, in PT-BR, with Arquitetura, Garantias and Como rodar. Ga
 ## Left to the builder
 
 Exact prompt wording, message texts, table columns, internal function names.
+
+## Differences in the final build
+
+- A `compose` code node runs before `extract`: it keeps HR's text and answers in the session state and builds the agent's input. `ask_hr` goes back to `compose`.
+- A removal only counts once a read confirms nothing is left. When the limit runs out after a write of ours that may have been saved, one last read closes that attempt.
+- `var/esteira.db` also has the tables `acessos` and `falhas`, written as things happen.
+- An admission whose e-mail already belongs to an active employee is asked back to HR (`em_uso`).
+- Grounding was kept simple after measuring 24 hard texts with `gemini-3.8-flash` with zero slips: reading the context is left to the extraction prompt.
+- The package also has `models.py`, with the types shared between modules.
