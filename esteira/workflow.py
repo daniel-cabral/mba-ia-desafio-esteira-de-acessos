@@ -57,6 +57,11 @@ async def validate(ctx: Context, node_input: Any) -> Event:
     answers = [item["resposta"] for item in ctx.state.get("rodadas", [])]
     result = await validate_request(extracted, ctx.state["texto"], answers)
     if isinstance(result, list):
+        misread = {
+            "extraido": extracted.model_dump(),
+            "problemas": [problem.model_dump() for problem in result],
+        }
+        store.add_trail(ctx.session.id, "extracao_incompleta", misread)
         question = question_for(result, extracted.pessoa)
         ctx.state["pergunta"] = question
         return Event(output=question, route="incompleto")

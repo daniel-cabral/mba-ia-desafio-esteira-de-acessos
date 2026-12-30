@@ -26,7 +26,9 @@ def pause_of(event: Event) -> tuple[str, dict] | None:
 class AuditPlugin(BasePlugin):
     """Records HR's text, questions, answers, the manager's decision and errors.
 
-    It never raises into the run.
+    A failure to record HR's message or the manager's decision stops the run before any node
+    starts, so nothing is granted without its entry. The other callbacks never raise, since
+    that could interrupt parallel writes.
     """
 
     def __init__(self) -> None:
@@ -35,30 +37,27 @@ class AuditPlugin(BasePlugin):
     async def on_user_message_callback(
         self, *, invocation_context: InvocationContext, user_message: types.Content
     ) -> None:
-        try:
-            session = invocation_context.session
-            pauses = dict(filter(None, map(pause_of, session.events)))
-            for part in user_message.parts or []:
-                answer = part.function_response
-                if answer is None:
-                    if part.text:
-                        store.add_trail(session.id, "pedido_recebido", {"texto": part.text})
-                    continue
-                payload, response = pauses.get(answer.id), answer.response or {}
-                if payload is None:
-                    continue
-                if payload["tipo"] == "aprovacao":
-                    decision = {
-                        "aprovado": response.get("aprovado") is True,
-                        "gestor": payload["gestor"],
-                        "acessos": payload["acessos"],
-                    }
-                    store.add_trail(session.id, "decisao_gestor", decision)
-                else:
-                    reply = {"pergunta": payload["mensagem"], "texto": response.get("texto")}
-                    store.add_trail(session.id, "resposta_rh", reply)
-        except Exception:
-            logger.exception("Falha ao registrar a mensagem na trilha")
+        session = invocation_context.session
+        pauses = dict(filter(None, map(pause_of, session.events)))
+        for part in user_message.parts or []:
+            answer = part.function_response
+            if answer is None:
+                if part.text:
+                    store.add_trail(session.id, "pedido_recebido", {"texto": part.text})
+                continue
+            payload, response = pauses.get(answer.id), answer.response or {}
+            if payload is None:
+                continue
+            if payload["tipo"] == "aprovacao":
+                decision = {
+                    "aprovado": response.get("aprovado") is True,
+                    "gestor": payload["gestor"],
+                    "acessos": payload["acessos"],
+                }
+                store.add_trail(session.id, "decisao_gestor", decision)
+            else:
+                reply = {"pergunta": payload["mensagem"], "texto": response.get("texto")}
+                store.add_trail(session.id, "resposta_rh", reply)
 
     async def on_event_callback(
         self, *, invocation_context: InvocationContext, event: Event
