@@ -125,8 +125,13 @@ async def _call(
     status = response.status_code
     resultado = None
     if operacao == "ler":
-        if status == 200:
-            resultado = "presente" if found(response.json()) else "ausente"
+        if response.is_success:
+            try:
+                resultado = "presente" if found(response.json()) else "ausente"
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                erro = "corpo inválido"
+                record(status=status, erro=erro, resultado="erro")
+                raise _Inconclusive(erro) from exc
     else:
         done, already, already_status = _WRITE_RESULTS[operacao]
         if response.is_success:
@@ -164,6 +169,7 @@ async def _ensure(run: _Run, access: Access, target: _Target, present: bool) -> 
     desired = "presente" if present else "ausente"
     operacao = "criar" if present else "remover"
     ours = False  # our write succeeded, or may have
+    last_number = 0
 
     async def read(number: int) -> str:
         return await _call(
@@ -172,7 +178,8 @@ async def _ensure(run: _Run, access: Access, target: _Target, present: bool) -> 
         )
 
     async def attempt(number: int) -> None:
-        nonlocal ours
+        nonlocal ours, last_number
+        last_number = number
         if await read(number) == desired:
             return
         try:
@@ -190,7 +197,15 @@ async def _ensure(run: _Run, access: Access, target: _Target, present: bool) -> 
     try:
         await _retry(run, attempt)
     except _Failed as exc:
-        return Outcome(access=access, status="falhou", erro=str(exc))
+        # Our last write may have been saved: one more read closes that attempt, even past the deadline.
+        confirmed = False
+        if ours:
+            try:
+                confirmed = await read(last_number) == desired
+            except (_Inconclusive, _Failed):
+                pass
+        if not confirmed:
+            return Outcome(access=access, status="falhou", erro=str(exc))
     return Outcome(access=access, status="feito" if ours else "ja_estava")
 
 
@@ -198,6 +213,19 @@ async def grant(pedido_id: str, email: str, access: Access, limit: Limit) -> Out
     async with _client() as client:
         run = _Run(client, pedido_id, access.sistema, limit)
         return await _ensure(run, access, _target(email, access, present=True), present=True)
+
+
+def _unexpected(access: Access, exc: Exception) -> Outcome:
+    erro = str(exc) if isinstance(exc, _Failed) else f"erro inesperado: {type(exc).__name__}: {exc}"
+    return Outcome(access=access, status="falhou", erro=erro)
+
+
+async def _remove(run: _Run, access: Access, target: _Target) -> Outcome:
+    """Remove one access. An exception must not lose the outcomes of the others."""
+    try:
+        return await _ensure(run, access, target, present=False)
+    except Exception as exc:
+        return _unexpected(access, exc)
 
 
 async def _revoke_cloud(run: _Run, email: str) -> list[Outcome]:
@@ -208,16 +236,13 @@ async def _revoke_cloud(run: _Run, email: str) -> list[Outcome]:
             found: list[dict] = []
 
             def collect(body: dict) -> bool:
-                found.extend(body["atribuicoes"])
+                found.extend({"id": a["id"], "papel": a["papel"]} for a in body["atribuicoes"])
                 return bool(found)
 
             await _call(run, "ler", "*", number, "GET", "/nuvem/papeis", collect, params={"email": email})
             return found
 
         return await _retry(run, attempt)
-
-    def failed(recurso: str, erro: str) -> Outcome:
-        return Outcome(access=Access(sistema="nuvem", recurso=recurso), status="falhou", erro=erro)
 
     outcomes, tried = [], set()
     try:
@@ -230,15 +255,19 @@ async def _revoke_cloud(run: _Run, email: str) -> list[Outcome]:
                 "DELETE", f"/nuvem/papeis/{quote(ident, safe='')}",
             )
             access = Access(sistema="nuvem", recurso=item["papel"])
-            outcomes.append(await _ensure(run, access, target, present=False))
+            outcomes.append(await _remove(run, access, target))
         if tried:
             outcomes += [
-                failed(item["papel"], "atribuição ainda presente")
+                Outcome(
+                    access=Access(sistema="nuvem", recurso=item["papel"]),
+                    status="falhou",
+                    erro="atribuição ainda presente",
+                )
                 for item in await listing()
                 if item["id"] not in tried
             ]
-    except _Failed as exc:
-        outcomes.append(failed("*", str(exc)))
+    except Exception as exc:
+        outcomes.append(_unexpected(Access(sistema="nuvem", recurso="*"), exc))
     return outcomes
 
 
@@ -254,5 +283,5 @@ async def revoke_all(pedido_id: str, email: str, sistema: Sistema, limit: Limit)
             for recurso in recursos:
                 access = Access(sistema=sistema, recurso=recurso)
                 target = _target(email, access, present=False)
-                outcomes.append(await _ensure(run, access, target, present=False))
+                outcomes.append(await _remove(run, access, target))
     return [outcome for outcome in outcomes if outcome.status != "ja_estava"]
