@@ -48,10 +48,6 @@ async def find_team(name: str) -> dict | None:
     return _found(await _call("consultar_time", {"nome_ou_id": name}))
 
 
-async def list_teams() -> list[dict]:
-    return (await _call("listar_times", {}))["times"]
-
-
 async def list_jobs() -> dict:
     return await _call("listar_cargos", {})
 
