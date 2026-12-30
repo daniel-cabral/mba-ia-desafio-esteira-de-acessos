@@ -110,7 +110,7 @@ Há também um limite nosso, não do ADK: o enunciado pede que o desligamento in
         problems.append(Problem(campo="nivel", motivo="ausente"))
 ```
 
-**Por que não depende do modelo:** a lista de acessos é a união dos três blocos da política, calculada em código. O modelo não tem onde informar um acesso: o schema dele só tem tipo, pessoa, time, cargo e nível. Time e cargo precisam existir no diretório e aparecer no texto do RH (o time, fora do nome do cargo), e o nível também precisa aparecer no texto.
+**Por que não depende do modelo:** a lista de acessos é a união dos três blocos da política, calculada em código. O modelo não tem onde informar um acesso: o schema dele só tem tipo, pessoa, time, cargo e nível. Time e cargo precisam existir no diretório e aparecer no texto do RH (o time, fora do nome do cargo e do nome da pessoa), e o nível também precisa aparecer no texto.
 
 O limite dessa garantia: quem interpreta a frase ainda é o modelo. A conferência em código barra valor inventado ou inexistente, mas não percebe se ele leu errado um valor que está no texto (por exemplo, o nível de outra pessoa). Em 2026-12-30, 24 textos difíceis passados ao `gemini-3.8-flash` com o prompt de extração não tiveram nenhuma extração errada, o que é uma amostra pequena, não uma prova.
 
