@@ -43,7 +43,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await sessions.db_engine.dispose()
 
 
-app = FastAPI(lifespan=_lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(lifespan=_lifespan, openapi_url=None)
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -128,7 +128,14 @@ def _existing(pedido_id: str) -> dict:
 
 
 def _filled(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    """A non-blank string that can be stored: a lone surrogate cannot."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 @app.post("/pedidos", status_code=201)

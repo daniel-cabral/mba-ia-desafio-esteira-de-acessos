@@ -57,6 +57,11 @@ def _dumps(value: dict) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _require_row(cursor: sqlite3.Cursor, pedido_id: str) -> None:
+    if cursor.rowcount != 1:
+        raise LookupError(f"Pedido inexistente: {pedido_id}")
+
+
 def create_schema() -> None:
     with _connect() as conn:
         conn.execute("PRAGMA journal_mode=WAL")  # persisted in the database file
@@ -73,7 +78,10 @@ def create_request(pedido_id: str) -> None:
 
 def set_structured(pedido_id: str, pedido: dict) -> None:
     with _connect() as conn:
-        conn.execute("UPDATE pedidos SET pedido = ? WHERE pedido_id = ?", (_dumps(pedido), pedido_id))
+        cursor = conn.execute(
+            "UPDATE pedidos SET pedido = ? WHERE pedido_id = ?", (_dumps(pedido), pedido_id)
+        )
+    _require_row(cursor, pedido_id)
 
 
 def add_access(pedido_id: str, kind: Literal["criado", "revogado"], access: Access) -> None:
@@ -109,10 +117,11 @@ def get_failures(pedido_id: str) -> list[dict]:
 
 def set_status(pedido_id: str, situacao: str, pendencia: dict | None) -> None:
     with _connect() as conn:
-        conn.execute(
+        cursor = conn.execute(
             "UPDATE pedidos SET situacao = ?, pendencia = ? WHERE pedido_id = ?",
             (situacao, None if pendencia is None else _dumps(pendencia), pedido_id),
         )
+    _require_row(cursor, pedido_id)
 
 
 def claim_pending(pedido_id: str, pendencia_id: str) -> bool:
@@ -128,6 +137,7 @@ def claim_pending(pedido_id: str, pendencia_id: str) -> bool:
 
 def get_request(pedido_id: str) -> dict | None:
     with _connect() as conn:
+        conn.execute("BEGIN")  # both reads see the same snapshot
         row = conn.execute(
             "SELECT situacao, pendencia, pedido FROM pedidos WHERE pedido_id = ?", (pedido_id,)
         ).fetchone()
