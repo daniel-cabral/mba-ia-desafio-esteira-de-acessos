@@ -18,10 +18,12 @@ _EMAIL_DOMAIN = "nimbus.dev"
 _CONNECTORS = {"de", "do", "da", "dos", "das", "e"}
 _LEVEL_ALIASES = {"jr": "junior", "pl": "pleno", "sr": "senior"}
 _OFFBOARDING_TERMS = (
-    "deslig", "demiss", "demit", "rescis", "dispens", "said", "sair", "sai", "encerr", "revog",
+    "deslig", "demiss", "demit", "rescis", "rescind", "dispens", "said", "sair", "sai", "encerr",
+    "revog", "offboard", "deix",
 )
 # Ignored when job titles are compared, along with level words.
-_JOB_IGNORED = {"cargo", "funcao", "vaga", "de", "do", "da"}
+# A lone "a" or "o" is the gender mark of "engenheiro(a)".
+_JOB_IGNORED = {"cargo", "funcao", "vaga", "de", "do", "da", "a", "o"}
 _TITLE = re.compile(r"^(?:sr|sra|dr|dra)\.?\s+", re.IGNORECASE)
 _TEAM_PREFIX = re.compile(
     r"^(?:(?:time|equipe|squad|[aá]rea|setor|departamento)\b\s*)?(?:(?:de|do|da)\b\s*)?",
@@ -133,7 +135,8 @@ def _refused(campo: str, value: str | None, texts: list[_Text]) -> Problem:
 
 
 def corporate_email(pessoa: str) -> str:
-    names = [word for word in _words(pessoa) if word not in _CONNECTORS]
+    joined = re.sub("['’]", "", pessoa)
+    names = [word for word in _words(joined) if word not in _CONNECTORS]
     return f"{names[0]}.{names[-1]}@{_EMAIL_DOMAIN}"
 
 
@@ -143,7 +146,7 @@ async def validate_request(
     """Returns the request with directory ids, or every problem found."""
     texts = [_Text(text) for text in (request_text, *answers)]
     tipo = _normalize((extracted.tipo or "").strip())
-    person = _TITLE.sub("", (extracted.pessoa or "").strip())
+    person = _TITLE.sub("", " ".join((extracted.pessoa or "").split()))
     name = _words(person)
     spans = [_name_spans(text, name) for text in texts]
     # The name as HR wrote it, from its first occurrence.
@@ -208,7 +211,7 @@ async def validate_request(
     elif not any(_job_spans(text.words, job, levels) for text in texts):
         problems.append(Problem(campo="cargo", motivo="ausente"))
 
-    cited_level = _words(extracted.nivel or "")
+    cited_level = [word for word in _words(extracted.nivel or "") if word != "nivel"]
     nivel = _level_of(cited_level[0], levels) if len(cited_level) == 1 else None
     if not nivel:
         problems.append(_refused("nivel", extracted.nivel, texts))
@@ -230,7 +233,7 @@ async def validate_request(
 
 _LABELS = {
     "tipo": "se é uma admissão ou um desligamento",
-    "pessoa": "o nome completo da pessoa",
+    "pessoa": "o nome completo da pessoa (nome e sobrenome)",
     "time": "o time",
     "cargo": "o cargo",
     "nivel": "o nível",
