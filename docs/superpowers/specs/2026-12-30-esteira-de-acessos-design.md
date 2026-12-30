@@ -89,7 +89,7 @@ repeat up to the attempt limit:
 - Chat also sends a deterministic `Idempotency-Key` built from e-mail and channel.
 - Another 4xx is not retried: it is a bug, and the branch fails.
 - Waits 0.5 s doubling to a 5 s cap. HTTP timeout 30 s, well above the 800 ms per write.
-- Limit on admission: 10 attempts per access. Limit on offboarding: 10 minutes per system, because the statement says the flow insists until done and a leftover means a former employee with access. When it runs out, the request ends as `falhou` and the trail lists what is left. The run continues even if the HTTP client disconnects.
+- Limit on admission: 10 attempts per access. Offboarding has no limit: the statement says the flow insists until done, and a leftover means a former employee with access (first built with a 10 minute limit, removed by Daniel after delivery). The run continues even if the HTTP client disconnects.
 - Inside a system, accesses are handled one after another; the systems run in parallel with each other.
 - An access found after our own failed write counts as created by this request. One found on the first read is recorded in the trail as already existing and is not listed in `criados`.
 

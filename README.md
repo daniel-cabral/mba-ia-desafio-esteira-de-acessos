@@ -87,8 +87,6 @@ Fora do grafo, o plugin `AuditPlugin` (`esteira/audit.py`) registra na trilha o 
 | A pausa de um ramo aparece enquanto os irmãos ainda escrevem | A API consome o stream de eventos até o fim antes de definir o status |
 | Para retomar fora do `adk web` usamos `create_request_input_response`, de um módulo privado do ADK | Versão fixada em `google-adk[db]==2.17.1` |
 
-Há também um limite nosso, não do ADK: o enunciado pede que o desligamento insista até concluir, mas sem prazo um sistema fora do ar prenderia o pedido para sempre. O desligamento insiste por até **10 minutos por sistema** e, se não conseguir, o pedido termina como `falhou`.
-
 ## Garantias
 
 ### Garantia 1: quem decide acesso é a política
@@ -200,7 +198,7 @@ O limite dessa garantia: quem interpreta a frase ainda é o modelo. A conferênc
     layers = [policy["todos"], *policy["por_time"].values(), *policy["por_nivel"].values()]
 ```
 
-**Por que não depende do modelo:** o que revogar não vem do pedido. São a conta de e-mail, todos os times do GitHub e canais citados em qualquer bloco da política (não só os do time da pessoa) e todas as atribuições que a nuvem listar para o e-mail, sensíveis incluídos. Cada remoção é confirmada por leitura, a nuvem é listada de novo no fim, e o e-mail usado é o que o diretório devolveu, então ninguém mais é tocado. O modelo só indica quem e que se trata de um desligamento: o nome precisa estar no texto do RH, existir no diretório, e o texto precisa trazer um termo de desligamento.
+**Por que não depende do modelo:** o que revogar não vem do pedido. São a conta de e-mail, todos os times do GitHub e canais citados em qualquer bloco da política (não só os do time da pessoa) e todas as atribuições que a nuvem listar para o e-mail, sensíveis incluídos. Cada remoção é confirmada por leitura, a nuvem é listada de novo no fim, e o e-mail usado é o que o diretório devolveu, então ninguém mais é tocado. Se um sistema estiver fora do ar, o nó insiste sem limite de tentativas nem de tempo, até concluir. O modelo só indica quem e que se trata de um desligamento: o nome precisa estar no texto do RH, existir no diretório, e o texto precisa trazer um termo de desligamento.
 
 ## Como rodar
 
@@ -281,7 +279,8 @@ O script sobe e derruba sozinho os dois serviços e a API, então **pare os trê
 **Tempo de resposta e falhas**
 
 - `POST /pedidos` e `POST .../respostas` só respondem quando o pedido conclui, falha ou pausa. Com sistemas fora do ar isso leva minutos: use um timeout longo no cliente.
-- Na admissão a esteira desiste depois de 10 tentativas por acesso. No desligamento insiste por até 10 minutos por sistema.
+- Na admissão a esteira desiste depois de 10 tentativas por acesso. No desligamento não desiste: insiste até o sistema voltar, e a chamada só responde quando tudo foi revogado.
+- Com um pedido em andamento, o Ctrl+C espera até uns 20 segundos por ele. Se não terminar, o pedido fica como `falhou`, e o RH abre outro depois que a API voltar.
 - `falhou` é final, com `pendencia` nula: responder dá `409`. O que foi criado permanece e aparece em `acessos.criados`, e a trilha diz o que faltou. Depois de resolver a causa, o RH abre um pedido novo, que não duplica o que já existe (e não lista esses acessos em `criados`).
 - Se a API morrer durante o provisionamento, o pedido fica em `aguardando_resposta` sem pendência e não é retomado. O reinício é suportado enquanto há uma pergunta ou aprovação aberta.
 

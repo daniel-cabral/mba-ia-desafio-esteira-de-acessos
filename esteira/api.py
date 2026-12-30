@@ -38,7 +38,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     runner = Runner(app=build_app(), session_service=sessions)
     app.state.runner = runner
     yield
-    await asyncio.gather(*_runs, return_exceptions=True)
+    # An offboarding may insist forever, so a shutdown only waits a while for the runs.
+    if _runs:
+        _, stuck = await asyncio.wait(_runs, timeout=config.SHUTDOWN_GRACE_S)
+        for task in stuck:
+            task.cancel()
+        await asyncio.gather(*stuck, return_exceptions=True)
     await runner.close()
     await sessions.db_engine.dispose()
 
@@ -186,4 +191,9 @@ async def read_trail(pedido_id: str) -> list[dict]:
 
 
 def main() -> None:
-    uvicorn.run(app, host=config.API_HOST, port=config.API_PORT)
+    uvicorn.run(
+        app,
+        host=config.API_HOST,
+        port=config.API_PORT,
+        timeout_graceful_shutdown=config.SHUTDOWN_GRACE_S,
+    )

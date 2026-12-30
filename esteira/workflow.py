@@ -157,8 +157,8 @@ def _revoke_node(name: str, sistema: Sistema):
     async def revoke(ctx: Context) -> dict:
         pedido_id, failures = ctx.session.id, []
         try:
-            limit = Limit(max_seconds=config.OFFBOARDING_MAX_SECONDS)
-            for outcome in await revoke_all(pedido_id, ctx.state["pedido"]["email"], sistema, limit):
+            # No limit: a leftover is a former employee with access, so it insists until done.
+            for outcome in await revoke_all(pedido_id, ctx.state["pedido"]["email"], sistema, Limit()):
                 _record(pedido_id, "revogado", outcome, failures)
         except Exception as exc:
             access = Access(sistema=sistema, recurso="*")

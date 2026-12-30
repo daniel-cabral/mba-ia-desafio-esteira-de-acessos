@@ -5,7 +5,6 @@ access unique when a system saves and still answers an error.
 """
 
 import asyncio
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -23,8 +22,9 @@ _WRITE_RESULTS = {"criar": ("criado", "ja_existia", 409), "remover": ("removido"
 
 
 class Limit(BaseModel):
+    """How long to insist. With no max_attempts, until the system answers."""
+
     max_attempts: int | None = None
-    max_seconds: float | None = None
 
 
 class Outcome(BaseModel):
@@ -47,7 +47,6 @@ class _Run:
     pedido_id: str
     sistema: Sistema
     limit: Limit
-    started: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -147,19 +146,15 @@ async def _call(
 async def _retry[T](run: _Run, attempt: Callable[[int], Awaitable[T]]) -> T:
     """Repeat an attempt while it is inconclusive and the limit allows."""
     limit = run.limit
-    deadline = None if limit.max_seconds is None else run.started + limit.max_seconds
-    wait, last = config.RETRY_INITIAL_S, "nenhuma tentativa feita"
+    wait = config.RETRY_INITIAL_S
     number = 0
     while True:
-        if deadline is not None and time.monotonic() >= deadline:
-            raise _Failed(f"prazo esgotado ({last})")
         number += 1
         try:
             return await attempt(number)
         except _Inconclusive as exc:
-            last = str(exc)
-        if limit.max_attempts is not None and number >= limit.max_attempts:
-            raise _Failed(f"tentativas esgotadas ({last})")
+            if limit.max_attempts is not None and number >= limit.max_attempts:
+                raise _Failed(f"tentativas esgotadas ({exc})") from exc
         await asyncio.sleep(wait)
         wait = min(wait * 2, config.RETRY_CAP_S)
 
@@ -197,7 +192,7 @@ async def _ensure(run: _Run, access: Access, target: _Target, present: bool) -> 
     try:
         await _retry(run, attempt)
     except _Failed as exc:
-        # Our last write may have been saved: one more read closes that attempt, even past the deadline.
+        # Our last write may have been saved: one more read closes that attempt.
         confirmed = False
         if ours:
             try:
