@@ -131,15 +131,14 @@ def question_for(problems: list[Problem], pessoa: str | None) -> str
 ```
 
 - [ ] **Step 1:** `directory.py` with the `mcp` SDK streamable HTTP client. 5 attempts with the config backoff, then `DirectoryUnavailable`.
-- [ ] **Step 2:** `validation.py`. Tokens: strip accents, lowercase, split on non-word characters, drop `de/do/da/dos/das/e`, then fold by removing a final `s` and then a final `o` or `a`. Level aliases (`jr`, `pl`, `sr`) are compared **unfolded**, and `sr`/`sra` right before the person's name is a title, not a level. Order matters:
-  1. person: the name occurs contiguously in the text (accent folding only). It is truncated, so `ausente`, when the next word follows with no punctuation or connector and is either `júnior` or a capitalized word that is not part of a catalog job or a level;
-  2. job: ignoring level words in both the text and the cited value, the catalog job's tokens occur contiguously in the text, where a text token of 3 or more letters may be a prefix of the job token. The cited job must be among the matches; other jobs may match too, since a correction leaves the old one in the text;
-  3. remove the person and every job span from the text tokens, keeping level words found inside a job span;
-  4. level: must occur in what remains;
-  5. team: strip a leading `time`, `equipe`, `squad` or `área` and then a leading `de/do/da` from the cited value before `find_team`. In what remains of the original request, the name needs a marker before it (`time`, `equipe`, `squad`, `área`, `em`, `no`, `na`, `para`, `pro`, `pra`, with an optional `o/a/de/do/da` between) or must be a whole segment between punctuation. In an answer from HR, a bare name is enough;
-  6. admission only: `find_employee(corporate_email(pessoa))` must miss. A hit is `em_uso`, so a namesake never receives accesses on an active employee's account.
+- [ ] **Step 2 (revised 2026-12-30):** `validation.py`, simple grounding only. Contextual reading (truncated names, whose level, corrections, ordinary words) belongs to the extract prompt: measured on 24 hard texts with `gemini-3.8-flash`, zero slips, while two rounds of extra text rules kept refusing normal requests. "Text" is the request and each HR answer, matched one by one; a value is grounded when it occurs in any of them. Comparison ignores case, accents and gender or plural endings, except for names, which ignore only case and accents.
+  1. `tipo`: `admissao` or `desligamento`. Offboarding also needs an offboarding term in some text (token prefixes `deslig`, `demiss`, `demit`, `rescis`, `dispens`, `said`, `sair`, `sai`, `encerr`, `revog`).
+  2. `pessoa`: drop a leading title (sr, sra, dr, dra), then the words must occur side by side in the text with no comma or line break between them. Admission needs two words or more and no `@`; `find_employee(corporate_email(pessoa))` must miss, otherwise `em_uso`. Offboarding uses `find_employee(name or e-mail)`.
+  3. `cargo`: ignoring level words, `cargo`, `função`, `vaga` and `de/do/da`, the cited value equals one catalog job, where a word of 3 or more letters may abbreviate; and that job occurs in the text under the same comparison, level words ignored.
+  4. `time`: strip a leading `time`, `equipe`, `squad`, `área`, `setor` or `departamento` and `de/do/da`; `find_team` must find it; the name must occur in the text outside every job mention.
+  5. `nivel`: catalog level or `jr`, `pl`, `sr`; must occur in the text outside the person's name.
 
-  A value cited by the model but not grounded in the text is `ausente`. Offboarding needs an offboarding term (`deslig`, `demiss`, `demit`, `rescis`, `said`, `sair`, `sai`, `deix`, `encerr`, `revog` as token prefixes), checks only `pessoa`, and uses the directory's name and e-mail.
+  A value not grounded in the text is `ausente`; grounded but not in the directory is `inexistente`.
 - [ ] **Step 3: Check** with `nimbus-diretorio` running, feeding `ExtractedRequest` by hand:
 
 | HR text (extracted fields as a model would fill them) | Expected |
@@ -155,11 +154,7 @@ def question_for(problems: list[Problem], pessoa: str | None) -> str
 | Carla's text, model says time=`time de Risco` | valid, risco |
 | `Admissão da Lia Reis, engenheira plena de software no time de Risco`, cargo copied literally | valid, pleno |
 | `Admissão da Lia Reis, engenheira de dados plena no time de Risco` + answer `é engenheira de software` | valid, engenheiro-de-software |
-| João Silva Júnior's text, model says pessoa=`João Silva`, nivel=junior | problem `pessoa` ausente |
-| `Admissão da Carla Mendes Souza, engenheira de software plena no time de Risco`, model says `Carla Mendes` | problem `pessoa` ausente |
 | `Admissão do Rodrigo Salles pleno, analista de produto no time de Dados` | valid, pleno |
-| `Seguem os dados da admissão: Ana Lima, engenheira de dados plena`, model says time=dados | problem `time` ausente |
-| `Admissão da Sra. Ana Lima, analista de produto no time de Risco`, model says nivel=senior | problem `nivel` ausente |
 | `admissão da ana lima, analista de produto pleno, risco` | valid, risco |
 | `Admissão do Marcos Antônio Vieira, analista de produto pleno no time de Risco` | problem `pessoa` em_uso |
 | `Desligamento do Marcos Vieira, último dia 30/04.` | `marcos.vieira@nimbus.dev` |
