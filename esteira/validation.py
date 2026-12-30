@@ -17,15 +17,28 @@ from esteira.models import ExtractedRequest, StructuredRequest
 _EMAIL_DOMAIN = "nimbus.dev"
 _CONNECTORS = {"de", "do", "da", "dos", "das", "e"}
 _LEVEL_ALIASES = {"jr": "junior", "pl": "pleno", "sr": "senior"}
-_OFFBOARDING_TERMS = (
-    "deslig", "demiss", "demit", "rescis", "said", "sair", "sai", "deix", "encerr", "revog",
-)
-_TEAM_PREFIXES = {"time", "equipe", "squad", "area"}
+_DISMISSAL_TERMS = ("deslig", "demiss", "demit", "rescis", "dispens")
+_OFFBOARDING_TERMS = (*_DISMISSAL_TERMS, "said", "sair", "sai", "encerr", "revog")
+_HIRING_TERMS = ("admiss", "admit", "contrat")
+_ADMISSION_TERMS = (*_HIRING_TERMS, "entra", "comec", "inici")
+_TEAM_PREFIXES = {"time", "equipe", "squad", "area", "setor", "departamento"}
 _TEAM_MARKERS = _TEAM_PREFIXES | {"em", "no", "na", "para", "pro", "pra"}
 _TEAM_FILLERS = {"o", "a", "de", "do", "da"}
 _TITLES = {"sr", "sra", "dr", "dra"}
+_ARTICLES = {"o", "a", "os", "as", "um", "uma"}
+_REQUEST_WORDS = {
+    "admissao", "admitir", "contratacao", "contratar", "contratamos", "desligamento",
+    "desligar", "demissao", "nova", "novo", "nome", "colaborador", "colaboradora",
+    "funcionario", "funcionaria",
+}
+# Words that may stand next to a name without being part of it.
+_NOT_NAME = _REQUEST_WORDS | _CONNECTORS | _ARTICLES | _TITLES
+# Ignored inside a job title ("engenheiro(a)") and in the value that cites it.
+_JOB_FILLERS = _CONNECTORS | {"a", "o"}
+_JOB_LABELS = {"cargo", "funcao", "vaga", "nivel"}
 _PUNCTUATION = re.compile("[,.;:!?()\\[\\]\"|/\n\u2013\u2014]| - ")
-_NAME_GAP = re.compile(r"[ \t]+|[-']")
+_NAME_GAP = re.compile("[ \t]+|[-'\u2019]")
+_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 class Problem(BaseModel):
@@ -40,13 +53,14 @@ class _Word:
     start: int
     end: int
     gap: str  # what separates it from the previous word
-    removed: bool = False  # part of the person's name or of a job title
+    removed: bool = False  # part of an address, the person's name or a job title
 
 
 @dataclass
 class _Segment:
     text: str
     words: list[_Word]
+    addresses: set[str]
 
 
 def _strip_accents(text: str) -> str:
@@ -56,12 +70,15 @@ def _strip_accents(text: str) -> str:
 
 def _segment(text: str) -> _Segment:
     text = unicodedata.normalize("NFC", text)
+    addresses = list(_ADDRESS.finditer(text))
     words, previous = [], 0
     for match in re.finditer(r"\w+", text):
         gap = text[previous : match.start()]
-        words.append(_Word(_strip_accents(match[0]), match.start(), match.end(), gap))
+        # The words of an e-mail address are never read as a name, team or level.
+        inside = any(a.start() <= match.start() < a.end() for a in addresses)
+        words.append(_Word(_strip_accents(match[0]), match.start(), match.end(), gap, inside))
         previous = match.end()
-    return _Segment(text, words)
+    return _Segment(text, words, {a[0].lower() for a in addresses})
 
 
 def _norms(value: str) -> list[str]:
@@ -104,7 +121,7 @@ def _job_spans(words: list[_Word], job: dict, levels: list[str]) -> list[range]:
     wanted = [t for t in _norms(job["nome"]) if t not in _CONNECTORS]
     kept = [
         i for i, w in enumerate(words)
-        if w.norm not in _CONNECTORS and not _level_of(w.norm, levels)
+        if w.norm not in _JOB_FILLERS and not _level_of(w.norm, levels)
     ]
     spans = []
     for start in range(len(kept) - len(wanted) + 1):
@@ -115,11 +132,11 @@ def _job_spans(words: list[_Word], job: dict, levels: list[str]) -> list[range]:
 
 
 def _cited_job(value: str, jobs: list[dict], levels: list[str]) -> dict | None:
-    """The catalog job the cited value names, with nothing but level words around it."""
+    """The catalog job the cited value names, with only labels and levels around it."""
     words = _segment(value).words
     content = [
         i for i, w in enumerate(words)
-        if w.norm not in _CONNECTORS and not _level_of(w.norm, levels)
+        if w.norm not in _JOB_FILLERS | _JOB_LABELS and not _level_of(w.norm, levels)
     ]
     for job in jobs:
         for span in _job_spans(words, job, levels):
@@ -133,93 +150,147 @@ def _is_known(word: _Word, known: set[str], levels: list[str]) -> bool:
     return _fold(word.norm) in known or _level_of(word.norm, levels) is not None
 
 
+def _capitalized(segment: _Segment, word: _Word) -> bool:
+    # In an all-caps text capitalization says nothing.
+    return not segment.text.isupper() and segment.text[word.start].isupper()
+
+
+def _written(segment: _Segment, found: range) -> str:
+    return segment.text[segment.words[found.start].start : segment.words[found.stop - 1].end]
+
+
 def _continues_after(
     segment: _Segment, name: range, job_words: set[int], known: set[str], levels: list[str]
 ) -> bool:
     words, after = segment.words, name.stop
-    if after >= len(words) or not _NAME_GAP.fullmatch(words[after].gap):
+    if after >= len(words) or words[after].removed or not _NAME_GAP.fullmatch(words[after].gap):
         return False
-    word = words[after]
-    if word.norm in ("junior", "jr"):
+    if words[after].norm in ("junior", "jr"):
         return True
-    if word.norm not in _CONNECTORS:
-        return (
-            segment.text[word.start].isupper()
-            and after not in job_words
-            and not _level_of(word.norm, levels)
-        )
     last = after
     while last < len(words) and words[last].norm in _CONNECTORS:
         last += 1
-    if last >= len(words) or not all(_NAME_GAP.fullmatch(w.gap) for w in words[after : last + 1]):
+    if last >= len(words) or not all(
+        _NAME_GAP.fullmatch(w.gap) for w in words[after + 1 : last + 1]
+    ):
         return False
     if last in job_words or _is_known(words[last], known, levels):
         return False
-    lowercase_name = segment.text[words[name.start].start : words[name.stop - 1].end].islower()
-    return segment.text[words[last].start].isupper() or (
-        lowercase_name and words[last - 1].norm in ("da", "do", "dos", "das")
-    )
+    if _capitalized(segment, words[last]):
+        return True
+    lowercase = segment.text.isupper() or _written(segment, name).islower()
+    return lowercase and last > after and words[last - 1].norm in ("da", "do", "dos", "das")
 
 
 def _starts_before(segment: _Segment, name: range, known: set[str], levels: list[str]) -> bool:
     words, before = segment.words, name.start - 1
-    # The first word of a sentence or segment is capitalized whatever it is.
-    if before <= 0 or not _NAME_GAP.fullmatch(words[name.start].gap):
+    if before < 0 or not _NAME_GAP.fullmatch(words[name.start].gap):
         return False
     word = words[before]
     return (
-        not _PUNCTUATION.search(word.gap)
-        and segment.text[word.start].isupper()
-        and word.norm not in _TITLES
+        _capitalized(segment, word)
+        and word.norm not in _NOT_NAME
         and not _is_known(word, known, levels)
     )
 
 
+def _name_occurrences(words: list[_Word], norms: list[str]) -> list[range]:
+    """Occurrences with nothing but spaces, hyphens or apostrophes between the words."""
+    return [
+        found
+        for found in _occurrences(words, norms)
+        if all(_NAME_GAP.fullmatch(words[i].gap) for i in found[1:])
+    ]
+
+
+def _cited_name(value: str, jobs: list[dict]) -> list[str]:
+    """Tokens of the cited name without its title, or none when it is not a name."""
+    norms = _norms(value)
+    while norms and norms[0] in _TITLES:
+        norms = norms[1:]
+    job_words = {_fold(n) for job in jobs for n in _norms(job["nome"]) if n not in _CONNECTORS}
+    foreign = any(n in _REQUEST_WORDS | _TEAM_MARKERS or _fold(n) in job_words for n in norms)
+    return [] if foreign else norms
+
+
 def _take_person(
-    segments: list[_Segment], name: str | None, jobs: list[dict], teams: list[dict], levels: list[str]
+    segments: list[_Segment], norms: list[str], jobs: list[dict], teams: list[dict],
+    levels: list[str],
 ) -> str | None:
     """Removes the name and every job title from the texts.
 
-    Returns the name as HR wrote it, or None when no occurrence holds it whole.
+    Returns the name as HR wrote it, or None when it is missing or cut short.
+    A cut in one text is cleared only by a later answer that is just the name.
     """
-    norms = _norms(name or "")
     catalog_words = (n for entry in (*jobs, *teams) for n in _norms(entry["nome"]))
-    known = {_fold(n) for n in (*catalog_words, *_TEAM_PREFIXES) if n not in _CONNECTORS}
-    written = None
+    known = {
+        _fold(n)
+        for n in (*catalog_words, *_TEAM_PREFIXES, "empresa")
+        if n not in _CONNECTORS
+    }
+    written, cut = None, False
     for segment in segments:
         words = segment.words
         spans = [span for job in jobs for span in _job_spans(words, job, levels)]
         job_words = {i for span in spans for i in span}
-        for found in _occurrences(words, norms):
-            truncated = _continues_after(segment, found, job_words, known, levels)
-            if not truncated and not _starts_before(segment, found, known, levels):
-                raw = segment.text[words[found.start].start : words[found.stop - 1].end]
-                written = " ".join(raw.split())
+        occurrences = _name_occurrences(words, norms)
+        name_words = {i for found in occurrences for i in found}
+        if any(
+            _continues_after(segment, found, job_words, known, levels)
+            or _starts_before(segment, found, known, levels)
+            for found in occurrences
+        ):
+            written, cut = None, True
+        elif occurrences:
+            only_name = all(i in name_words or w.norm in _NOT_NAME for i, w in enumerate(words))
+            if not cut or only_name:
+                written, cut = " ".join(_written(segment, occurrences[-1]).split()), False
+        for found in occurrences:
             # "Sr. Fulano" is a title, not a level.
             before = found.start - 1
             if before >= 0 and words[before].norm in ("sr", "sra"):
                 if re.fullmatch(r"[\s.]+", words[found.start].gap):
                     words[before].removed = True
-            for i in found:
-                words[i].removed = True
-        for i in job_words:
-            if not _level_of(words[i].norm, levels):
+        for i in name_words | job_words:
+            if i in name_words or not _level_of(words[i].norm, levels):
                 words[i].removed = True
     return written
 
 
-def _team_in_request(segment: _Segment, norms: list[str]) -> bool:
-    """In the request, the team needs a marker before it or to stand alone."""
+def _stands_alone(segment: _Segment, found: range, around: set[str]) -> bool:
+    """A whole stretch between punctuation, not closed by a colon ("Dados: ...")."""
+    words, first, last = segment.words, found.start, found.stop - 1
+    while first > 0 and not _PUNCTUATION.search(words[first].gap) and words[first - 1].norm in around:
+        first -= 1
+    while (
+        last + 1 < len(words)
+        and not _PUNCTUATION.search(words[last + 1].gap)
+        and words[last + 1].norm in around
+    ):
+        last += 1
+    if segment.text[words[last].end :].lstrip().startswith(":"):
+        return False
+    opens = first == 0 or _PUNCTUATION.search(words[first].gap)
+    closes = last == len(words) - 1 or _PUNCTUATION.search(words[last + 1].gap)
+    return bool(opens and closes)
+
+
+def _team_grounded(segment: _Segment, norms: list[str], around: set[str]) -> bool:
+    """The team needs a marker or a capital after do/da/de, or to stand alone."""
     words = segment.words
     for found in _occurrences(words, norms):
         before = found.start - 1
+        if (
+            before >= 0
+            and words[before].norm in ("de", "do", "da")
+            and _capitalized(segment, words[found.start])
+        ):
+            return True
         while before >= 0 and words[before].norm in _TEAM_FILLERS:
             before -= 1
         if before >= 0 and not words[before].removed and words[before].norm in _TEAM_MARKERS:
             return True
-        opens = found.start == 0 or _PUNCTUATION.search(words[found.start].gap)
-        closes = found.stop == len(words) or _PUNCTUATION.search(words[found.stop].gap)
-        if opens and closes:
+        if _stands_alone(segment, found, around):
             return True
     return False
 
@@ -232,6 +303,21 @@ def _strip_team_prefix(value: str) -> str:
         if words and words[0].norm in ("de", "do", "da"):
             words = words[1:]
     return segment.text[words[0].start :].strip() if words else ""
+
+
+def _mentions(segments: list[_Segment], terms: tuple[str, ...]) -> bool:
+    return any(w.norm.startswith(terms) for s in segments for w in s.words)
+
+
+async def _named_by_address(answers: list[_Segment], norms: list[str]) -> str | None:
+    """An answer that is only the address of the cited person also identifies them."""
+    for segment in answers:
+        address = segment.text.strip(" .<>\n").lower()
+        if address in segment.addresses:
+            employee = await find_employee(address)
+            if employee and _norms(employee["nome"]) == norms:
+                return address
+    return None
 
 
 def _refused(campo: str, value: str | None, segments: list[_Segment]) -> Problem:
@@ -254,13 +340,20 @@ async def validate_request(
     tipo = _strip_accents((extracted.tipo or "").strip())
     catalog = await list_jobs()
     jobs, levels = catalog["cargos"], catalog["niveis"]
-    pessoa = _take_person(segments, extracted.pessoa, jobs, await list_teams(), levels)
+    cited_person = (extracted.pessoa or "").strip()
+    norms = [] if "@" in cited_person else _cited_name(cited_person, jobs)
+    pessoa = _take_person(segments, norms, jobs, await list_teams(), levels)
 
-    offboarding = tipo == "desligamento" and any(
-        w.norm.startswith(_OFFBOARDING_TERMS) for s in segments for w in s.words
+    offboarding = (
+        tipo == "desligamento"
+        and _mentions(segments, _OFFBOARDING_TERMS)
+        and not _mentions(segments[:1], _HIRING_TERMS)
     )
-    if tipo != "admissao" and not offboarding:
-        unknown = tipo not in ("", "desligamento")
+    admission = tipo == "admissao" and (
+        not _mentions(segments, _DISMISSAL_TERMS) or _mentions(segments, _ADMISSION_TERMS)
+    )
+    if not (admission or offboarding):
+        unknown = tipo not in ("", "admissao", "desligamento")
         problems = [
             Problem(
                 campo="tipo",
@@ -277,6 +370,10 @@ async def validate_request(
         return problems
 
     if offboarding:
+        # An address is accepted as the person only here.
+        if any(cited_person.lower() in s.addresses for s in segments):
+            pessoa = cited_person
+        pessoa = pessoa or await _named_by_address(segments[1:], norms)
         if not pessoa:
             return [Problem(campo="pessoa", motivo="ausente")]
         employee = await find_employee(pessoa)
@@ -302,9 +399,11 @@ async def validate_request(
     if not found:
         problems.append(_refused("time", team_name, segments))
     else:
-        norms = _norms(found["nome"])
-        request, replies = segments[0], segments[1:]
-        if _team_in_request(request, norms) or any(_occurrences(s.words, norms) for s in replies):
+        name = _norms(found["nome"])
+        around = _CONNECTORS | _ARTICLES
+        if _team_grounded(segments[0], name, set()) or any(
+            _team_grounded(s, name, around) for s in segments[1:]
+        ):
             team = found
         else:
             problems.append(Problem(campo="time", motivo="ausente"))
